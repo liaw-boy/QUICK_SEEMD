@@ -122,7 +122,11 @@ enum OTPipeline {
                 var source = file
                 if ext == "csv" || ext == "tsv" {
                     // 自動模式會改用內建引擎（可以跨頁）；指定 Excel 時明確報錯，不要默默少字
-                    if try await OTSpreadsheet.readTables(file).contains(where: { $0.rows.contains { $0.contains(where: OTXLSXWriter.exceedsExcelRowHeight) } }) {
+                    let tables = try await OTSpreadsheet.readTables(file)
+                    if engine == .auto, tables.contains(where: { OTXLSXWriter.longColumnCount($0.rows) > 2 }) {
+                        throw ConversionError.other("長文字的欄位太多，Excel 會把整頁縮得很小。請改用 macOS 內建引擎。")
+                    }
+                    if tables.contains(where: { $0.rows.contains { $0.contains(where: OTXLSXWriter.exceedsExcelRowHeight) } }) {
                         throw ConversionError.other("有儲存格的文字太長，超過 Excel 的列高上限，輸出會缺字。請改用自動或 macOS 內建引擎。")
                     }
                     source = try await OTSpreadsheet.csvToXLSX(file)
@@ -146,8 +150,8 @@ enum OTPipeline {
             case .libreOffice:
                 // LibreOffice 直接開 CSV 時長格子不換行；自動模式改用會換行的內建引擎
                 if engine == .auto, ext == "csv" || ext == "tsv",
-                   try await OTSpreadsheet.readTables(file).contains(where: { $0.rows.contains { $0.contains { OTXLSXWriter.longestLine($0) > OTXLSXWriter.maxColumnWidth || OTXLSXWriter.exceedsExcelRowHeight($0) } } }) {
-                    throw ConversionError.other("有儲存格的文字太長，LibreOffice 輸出會缺字。請改用 macOS 內建引擎。")
+                   try await OTSpreadsheet.readTables(file).contains(where: { OTXLSXWriter.longColumnCount($0.rows) > 2 || $0.rows.contains { $0.contains { OTXLSXWriter.longestLine($0) > OTXLSXWriter.maxColumnWidth || OTXLSXWriter.exceedsExcelRowHeight($0) } } }) {
+                    throw ConversionError.other("有儲存格的文字太長，LibreOffice 輸出會缺字或縮得很小。請改用 macOS 內建引擎。")
                 }
                 return try await OTLibreOffice.convert(file, app: .excel, to: "pdf", context: context)
             default:

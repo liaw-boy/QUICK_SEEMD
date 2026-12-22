@@ -357,15 +357,26 @@ enum OTSheetHTML {
     static func document(_ tables: [CVDataConverter.Table], gridlines: Bool) -> String {
         var body = ""
         for table in tables {
+            // 長欄平分短欄剩下的寬度，讓整張表不必縮得太小（橫向 A4 約可放 130 個字元寬）
+            let widths = OTXLSXWriter.contentWidths(table.rows)
+            let short = widths.filter { $0 <= OTXLSXWriter.longColumnWidth }
+            let limit = max(24, min(OTXLSXWriter.maxColumnWidth, (130 - short.reduce(0, +)) / max(1, widths.count - short.count)))
+            let headerRow = table.rows.firstIndex { !OTXLSXWriter.isLone($0) } ?? 0
             body += "<table class=\"worksheet\">"
             for (i, row) in table.rows.enumerated() {
-                body += "<tr>" + row.map { cell -> String in
-                    let num = i > 0 && CVDataConverter.looksNumeric(cell.replacingOccurrences(of: ",", with: ""))
-                    let cls = i == 0 ? " class=\"h\"" : (num ? " class=\"n\"" : "")
+                func isNumber(_ cell: String) -> Bool {
+                    i > headerRow && CVDataConverter.looksNumeric(cell.replacingOccurrences(of: ",", with: ""))
+                }
+                // 只有一格文字的列（標題）橫跨到最後一欄；數字靠右，橫跨會看起來像別欄的值
+                let lone = OTXLSXWriter.isLone(row) ? row.firstIndex { !$0.allSatisfy(\.isWhitespace) && !isNumber($0) } : nil
+                body += "<tr>" + row.prefix(lone.map { $0 + 1 } ?? row.count).enumerated().map { c, cell -> String in
+                    let cls = i == headerRow ? " class=\"h\"" : (isNumber(cell) ? " class=\"n\"" : "")
                     let text = CVXML.escape(cell).replacingOccurrences(of: "\n", with: "<br>")
                     // 過長的格子固定寬度並換行，否則整張表會為了塞進一頁而縮到看不清
-                    let long = OTXLSXWriter.longestLine(cell) > OTXLSXWriter.maxColumnWidth
-                    return "<td\(cls)>\(long ? "<div>\(text)</div>" : text)</td>"
+                    let width = c == lone ? OTXLSXWriter.maxColumnWidth : limit
+                    let long = OTXLSXWriter.longestLine(cell) > width && (c == lone || widths[c] > OTXLSXWriter.longColumnWidth)
+                    let span = c == lone && widths.count - c > 1 ? " colspan=\"\(widths.count - c)\"" : ""
+                    return "<td\(cls)\(span)>\(long ? "<div style=\"width:\(width)ch\">\(text)</div>" : text)</td>"
                 }.joined() + "</tr>"
             }
             body += "</table>"
@@ -376,7 +387,7 @@ enum OTSheetHTML {
         body{margin:0;font:10pt \(OTFontFallback.defaultStack);color:#111}
         table{border-collapse:collapse}
         td{\(border)padding:2pt 5pt;white-space:pre;vertical-align:top;line-height:1.4}
-        td>div{width:\(OTXLSXWriter.maxColumnWidth)ch;white-space:pre-wrap;overflow-wrap:anywhere}
+        td>div{white-space:pre-wrap;overflow-wrap:anywhere}
         td.h{font-weight:600;background:#eef1f5}
         td.n{text-align:right;font-variant-numeric:tabular-nums}
         </style></head><body>\(body)</body></html>

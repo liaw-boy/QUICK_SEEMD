@@ -508,5 +508,48 @@ do {
     check(sheet.contains("r=\"A1\" t=") && sheet.contains("r=\"B4\" t="), "單獨的標題列與短內容不換行")
 }
 
+// MARK: 11. CSV 轉 PDF：版面
+
+print("11. CSV 轉 PDF 的對齊、標題列與多個長欄")
+do {
+    func render(_ name: String, _ csv: String) async throws -> PDFDocument? {
+        let input = work.appendingPathComponent("layout-\(name).csv")
+        try Data(csv.utf8).write(to: input)
+        return PDFDocument(url: try await OTBuiltIn.excelToPDF(input, options: .init(), context: ToolContext(output: .folder(work), progress: { _, _ in })))
+    }
+    func bounds(_ doc: PDFDocument?, _ text: String) -> CGRect {
+        doc?.findString(text, withOptions: []).first.map { $0.bounds(for: $0.pages[0]) } ?? .zero
+    }
+    let titled = try await render("title", "虛構公司年度銷售報表暨各區域明細總覽,,,\nCODE,NAME,QTY,NOTE\nA001,Alpha item,3,some note\n")
+    let gap = bounds(titled, "NAME").minX - bounds(titled, "CODE").maxX
+    check(gap > 0 && gap < 60, "標題列橫跨各欄，不把第一欄撐寬（欄距 \(Int(gap))pt）")
+    check((titled?.string ?? "").contains("明細總覽"), "標題列文字完整")
+
+    let note = String(repeating: "虛構的備註文字", count: 12)
+    let five = try await render("five", "編號,一,二,三,四,五\nA002,\(Array(repeating: note + "END", count: 5).joined(separator: ","))\n")
+    let height = bounds(five, "A002").height
+    check(height > 10, "五個長欄的字仍看得清楚（字高 \(String(format: "%.1f", height))）")
+    check((five?.string ?? "").filter { !$0.isWhitespace }.components(separatedBy: "END").count == 6, "五個長欄的文字都在")
+
+    let subtotal = try await render("subtotal", "NAME,QTY,PRICE,REMARK\nAlpha,3,20,some remark text\n,1234,,\n")
+    check(abs(bounds(subtotal, "1234").maxX - bounds(subtotal, "QTY").maxX) < 25, "只有一個數字的列，數字留在自己的欄")
+
+    let medium = String(repeating: "虛構", count: 14)
+    let six = try await render("six", "編號,一,二,三,四,五,六\nA002,\(Array(repeating: medium, count: 6).joined(separator: ","))\n")
+    check(bounds(six, "A002").height > 8, "六個中等長度的欄也看得清楚（字高 \(String(format: "%.1f", bounds(six, "A002").height))）")
+
+    let html = OTSheetHTML.document([.init(name: "T", rows: [["虛構標題", "", ""], ["CODE", "QTY", "NOTE"], ["A001", "3", "x"]])], gridlines: false)
+    check(html.contains("<td class=\"h\">CODE</td>") && !html.contains("<td class=\"h\">A001"), "標題下面那一列才是表頭")
+
+    let row = ["A001", note, note]
+    check(OTXLSXWriter.longColumnCount([row]) == 2 && OTXLSXWriter.longColumnCount([["A001", note, note, note]]) == 3, "長欄數正確（決定自動模式要不要避開 Excel）")
+    check(OTXLSXWriter.longColumnCount([[note, "", ""], row]) == 2, "單獨一格的標題列不算長欄")
+
+    let styles = try String(contentsOf: work.appendingPathComponent("long-x/xl/styles.xml"), encoding: .utf8)
+    let xfs = styles.components(separatedBy: "<cellXfs").last?.components(separatedBy: "</cellXfs>").first ?? ""
+    let count = xfs.components(separatedBy: "<xf ").count - 1
+    check(count == 10 && xfs.components(separatedBy: "vertical=\"top\"").count - 1 == count, "XLSX 每種格子都靠上對齊，同一列不會一高一低")
+}
+
 print(failures == 0 ? "\n全部通過" : "\n\(failures) 項失敗")
 exit(failures == 0 ? 0 : 1)
