@@ -520,7 +520,7 @@ struct PTInkPicker: View {
     var body: some View {
         HStack(spacing: 10) {
             ForEach(choices) { ink in
-                Button { selection = ink } label: {
+                Button { withAnimation(Motion.page) { selection = ink } } label: {
                     Circle().fill(ink.color)
                         .frame(width: 24, height: 24)
                         .overlay(Circle().strokeBorder(Color.primary.opacity(0.15)))
@@ -528,7 +528,7 @@ struct PTInkPicker: View {
                         .overlay(Circle().strokeBorder(selection == ink ? tint : Color.clear, lineWidth: 2))
                         .contentShape(Circle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressScaleStyle())
                 .help(ink.title)
             }
             Spacer(minLength: 0)
@@ -551,14 +551,14 @@ struct PTPositionPicker: View {
                         ForEach(0..<3, id: \.self) { col in
                             let pos = PTGridPosition(rawValue: row * 3 + col)!
                             let selected = pos == selection
-                            Button { selection = pos } label: {
+                            Button { withAnimation(Motion.page) { selection = pos } } label: {
                                 RoundedRectangle(cornerRadius: 4, style: .continuous)
                                     .fill(selected ? tint : Color(nsColor: .controlBackgroundColor))
                                     .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(selected ? Color.clear : Color.primary.opacity(0.15)))
                                     .frame(width: 30, height: rows.count == 3 ? 24 : 20)
                                     .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(PressScaleStyle())
                             .help(pos.title)
                         }
                     }

@@ -101,8 +101,12 @@ final class QuickActionRunner: ObservableObject {
     }
 
     func dismiss(_ id: UUID) {
-        items.removeAll { $0.id == id }
-        if items.isEmpty { QuickActionHUD.shared.hide() }
+        jobs[id] = nil   // 淡出途中項目還在，等待中的不能再被啟動
+        if items.allSatisfy({ $0.id == id }) {
+            QuickActionHUD.shared.hide { self.items.removeAll { $0.id == id } }
+        } else {
+            items.removeAll { $0.id == id }
+        }
     }
 
     private func startNext() {
@@ -168,8 +172,9 @@ final class QuickActionRunner: ObservableObject {
             guard !self.items.contains(where: \.isActive) else { return }
             let anyFailed = self.items.contains { if case .failed = $0.status { return true } else { return false } }
             if !anyFailed {
-                QuickActionHUD.shared.hide()
-                self.items.removeAll()
+                // 淡出結束才清掉內容，否則面板會先變空白；淡出途中加進來的新工作不能一起清掉
+                let old = Set(self.items.map(\.id))
+                QuickActionHUD.shared.hide { self.items.removeAll { old.contains($0.id) } }
             }
         }
         hideWork = work
@@ -182,6 +187,7 @@ final class QuickActionRunner: ObservableObject {
 final class QuickActionHUD {
     static let shared = QuickActionHUD()
     private var panel: NSPanel?
+    private let fade = PanelFade()
     var isHovering = false
 
     func show() {
@@ -202,7 +208,7 @@ final class QuickActionHUD {
             panel = p
         }
         position()
-        panel?.orderFrontRegardless()
+        if let panel { fade.show(panel) }
         // SwiftUI 版面算好後再調一次大小
         DispatchQueue.main.async { self.position() }
     }
@@ -220,7 +226,9 @@ final class QuickActionHUD {
         panel.setFrame(NSRect(x: frame.maxX - size.width - 14, y: frame.maxY - size.height - 10, width: size.width, height: size.height), display: true)
     }
 
-    func hide() { panel?.orderOut(nil) }
+    func hide(cleanup: @escaping () -> Void = {}) {
+        if let panel { fade.hide(panel, cleanup: cleanup) } else { cleanup() }
+    }
 }
 
 struct QuickActionHUDView: View {
@@ -265,6 +273,7 @@ struct QuickActionHUDView: View {
         .padding(10)
         .frame(width: 400)
         .onHover(perform: onHover)
+        .respectsReducedMotion()
         .onChange(of: runner.items.count) { _, _ in
             DispatchQueue.main.async { QuickActionHUD.shared.position() }
         }
