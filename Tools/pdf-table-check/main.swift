@@ -427,5 +427,86 @@ do {
     check(text.contains("虛構標題") && text.contains("中文內容 café"), "當成 UTF-8 讀，不是亂碼（實際 \(text.prefix(30).debugDescription)）")
 }
 
+// MARK: 10. CSV 轉 PDF：很長的儲存格
+
+print("10. CSV 很長的儲存格要換行，不能把整張表縮小或切掉文字")
+do {
+    let long = String(repeating: "這是一段虛構的備註文字 sample note ", count: 25) + "ENDMARK"
+    let link = "https://example.com/" + String(repeating: "abcdef0123", count: 30) + "ENDMARK"
+    // 內建引擎：短格子的字仍看得清楚，長格子的結尾也在
+    for (name, csv) in [("last", "編號,備註\nA001,\(long)\nA002,短\n"), ("header", "編號,\(long)\nA001,3\nA002,4\n"), ("url", "編號,連結\nA001,\(link)\nA002,短\n")] {
+        let input = work.appendingPathComponent("long-\(name).csv")
+        try Data(csv.utf8).write(to: input)
+        let pdf = try await OTBuiltIn.excelToPDF(input, options: .init(), context: ToolContext(output: .folder(work), progress: { _, _ in }))
+        let doc = PDFDocument(url: pdf)
+        let height = doc?.findString("A002", withOptions: []).first.map { $0.bounds(for: $0.pages[0]).height } ?? 0
+        check(height > 8, "\(name)：短格子的字高大於 8pt（實際 \(String(format: "%.1f", height))）")
+        check((doc?.string ?? "").filter { !$0.isWhitespace }.contains("ENDMARK"), "\(name)：長格子的結尾還在")
+    }
+    // 交給 Excel 的 XLSX：超過欄寬的格子設自動換行；只有一格的標題列維持原樣，延伸到旁邊的欄
+    let xlsx = work.appendingPathComponent("long.xlsx")
+    try await OTXLSXWriter.write([OTSheet(name: "t", rows: [
+        [.text("虛構公司年度報表的長標題")],
+        [.text("編號"), .text(long)],
+        [.text("A001"), .text(long)],
+        [.text("A002"), .text("短")],
+    ], headerRow: 1)], to: xlsx, title: "t")
+    let unzip = try await OTProcess.run("/usr/bin/unzip", ["-o", "-q", xlsx.path, "-d", work.appendingPathComponent("long-x").path], timeout: 60)
+    check(unzip.succeeded, "XLSX 可以解開")
+    let sheet = try String(contentsOf: work.appendingPathComponent("long-x/xl/worksheets/sheet1.xml"), encoding: .utf8)
+    check(sheet.contains("r=\"B2\" s=\"\(OTCell.styleHeaderWrap)\""), "很長的表頭會換行")
+    check(sheet.contains("r=\"B3\" s=\"\(OTCell.styleWrap)\""), "很長的內容會換行")
+    // 內建引擎：比一頁還高的格子在文字行之間分頁。切到字中間時，第二頁的上緣（邊界 36pt）會有墨跡。
+    // 不比對擷取的文字：WebKit 會把緊鄰邊界的隱形文字也放進下一頁
+    let words = (1...900).map { String(format: "n%04d", $0) }
+    let tallCells = [
+        ("一整行長文字", words.joined(separator: " ")),
+        ("很多短行", "\"" + words.prefix(80).joined(separator: "\n") + "\""),
+        ("中英文兩個長欄", String(repeating: "虛構的中文備註", count: 280) + "," + words.joined(separator: " ")),
+    ]
+    for (i, (name, cells)) in tallCells.enumerated() {
+        let tall = work.appendingPathComponent("tall\(i).csv")
+        try Data("編號,備註,備註二\nA001,\(cells)\n".utf8).write(to: tall)
+        let tallPDF = try await OTBuiltIn.excelToPDF(tall, options: .init(), context: ToolContext(output: .folder(work), progress: { _, _ in }))
+        let doc = PDFDocument(url: tallPDF)
+        let pages = doc?.pageCount ?? 0
+        let text = doc?.string ?? ""
+        check(pages > 1 && words.filter { cells.contains($0) }.allSatisfy { text.contains($0) }, "\(name)：分成多頁，文字都在（\(pages) 頁）")
+        var clean = pages > 1
+        for n in 1..<max(pages, 2) {
+            guard let page = doc?.page(at: n), let ctx = CGContext(data: nil, width: 1200, height: 8, bitsPerComponent: 8, bytesPerRow: 1200, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0) else { clean = false; break }
+            ctx.setFillColor(CGColor(gray: 1, alpha: 1))
+            ctx.fill(CGRect(x: 0, y: 0, width: 1200, height: 8))
+            // 只畫上緣往下 1pt（放大 8 倍）
+            ctx.scaleBy(x: 1, y: 8)
+            ctx.translateBy(x: 0, y: -(page.bounds(for: .mediaBox).height - 37))
+            page.draw(with: .mediaBox, to: ctx)
+            if !UnsafeRawBufferPointer(start: ctx.data, count: 1200 * 8).allSatisfy({ $0 > 200 }) { clean = false }
+        }
+        check(clean, "\(name)：分頁沒有切到字的中間")
+    }
+    // 欄寬取樣要涵蓋所有列；只有一格的長備註也要換行；CRLF 算換行
+    func sheetXML(_ name: String, _ rows: [[OTCell]]) async throws -> String {
+        let file = work.appendingPathComponent("\(name).xlsx")
+        try await OTXLSXWriter.write([OTSheet(name: "t", rows: rows)], to: file, title: "t")
+        let dir = work.appendingPathComponent("\(name)-x")
+        _ = try await OTProcess.run("/usr/bin/unzip", ["-o", "-q", file.path, "-d", dir.path], timeout: 60)
+        return try String(contentsOf: dir.appendingPathComponent("xl/worksheets/sheet1.xml"), encoding: .utf8)
+    }
+    let mid = String(repeating: "虛構備註", count: 60)
+    let late = try await sheetXML("late", Array(repeating: [.text("A"), .text("短")], count: 3500) + [[.text("A"), .text(mid)]])
+    check(late.contains("min=\"2\" max=\"2\" width=\"60\""), "第 3000 列之後的長文字也會撐開欄寬")
+    let lone = try await sheetXML("lone", [[.text("A"), .text("短")], [.empty, .text(mid)]])
+    check(lone.contains("r=\"B2\" s=\"\(OTCell.styleWrap)\"") && lone.contains("max=\"2\" width=\"60\""), "整列只有一格的長備註也會換行")
+    check(OTXLSXWriter.exceedsExcelRowHeight(String(repeating: "虛構", count: 1000)) && !OTXLSXWriter.exceedsExcelRowHeight(mid), "認得出 Excel 一列放不下的格子")
+    check(!OTXLSXWriter.exceedsExcelRowHeight(Array(repeating: "short", count: 20).joined(separator: "\n")), "20 行短文字 Excel 放得下，不要誤擋")
+    let started = Date()
+    _ = try await sheetXML("wide", Array(repeating: Array(repeating: .text("x"), count: 3000), count: 40))
+    check(Date().timeIntervalSince(started) < 5, "很寬的表格寫檔時間不隨欄數平方成長（\(String(format: "%.1f", Date().timeIntervalSince(started))) 秒）")
+    let crlf = try await sheetXML("crlf", [[.text("A"), .text(Array(repeating: "short line", count: 10).joined(separator: "\r\n"))]])
+    check(crlf.contains("max=\"2\" width=\"12\"") && crlf.contains("r=\"B1\" s=\"\(OTCell.styleWrap)\""), "格子裡的 CRLF 算換行")
+    check(sheet.contains("r=\"A1\" t=") && sheet.contains("r=\"B4\" t="), "單獨的標題列與短內容不換行")
+}
+
 print(failures == 0 ? "\n全部通過" : "\n\(failures) 項失敗")
 exit(failures == 0 ? 0 : 1)
